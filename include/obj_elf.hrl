@@ -272,6 +272,7 @@
 %%   pick large random numbers (16#8523, 16#a7f2, etc.) to minimize the
 %%   chances of collision with official or non-GNU unofficial values.  
 
+-define(EM_AARCH64,	183).		%% ARM 64-bit
 -define(EM_ALPHA,16#9026).
 
 %% Legal values for e_version (version).  
@@ -580,7 +581,7 @@
 	?Elf32_Word(P_filesz,E),
 	?Elf32_Word(P_memsz,E),
 	?Elf32_Word(P_flags,E),
-	?Elf32_Word(P_align,E))
+	?Elf32_Word(P_align,E)).
 
 -define(ELF64_PHDR(P_type,P_offset,P_vaddr,P_filesz,
 		   P_memsz,P_flags,P_align,E),

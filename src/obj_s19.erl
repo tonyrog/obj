@@ -5,16 +5,21 @@
 
 -module(obj_s19).
 
--export([load/1]).
+-export([load/1, load_binary/1]).
 
 load(File) ->
     case file:read_file(File) of
 	{ok,Bin} ->
-	    Lines = decode(Bin),
+	    {_Start,Lines} = decode(Bin),
 	    {ok,merge(Lines)};
 	Error ->
 	    Error
     end.
+
+%% also with the start address, 0 when there is none
+load_binary(Bin) ->
+    {Start,Lines} = decode(Bin),
+    {ok,Start,merge(Lines)}.
 
 merge(Lines) ->
     case lists:keysort(1, Lines) of
@@ -45,15 +50,11 @@ decode(<<$S,Code,X1,X2,Bin/binary>>, Lns) ->
     {Line,Bin2} = split_binary(Bin,Len*2),
     decode_line(Code,Line,Bin2,Lns,Len);
 decode(<<>>, Lns) ->
-    lists:reverse(Lns).
+    {0,lists:reverse(Lns)}.
 
 decode_line($0,<<A1,A2,A3,A4,Line/binary>>, Bin, Lns, Cs) ->
-    A12 = byte(A1,A2),
-    A34 = byte(A3,A4),
-    Data = decode_data(Line,<<>>, Cs+A12+A34),
-    Count = (A12 bsl 8)+A34,
-    io:format("Record count: ~p\n", [Count]),
-    io:format("Block header: ~p\n", [Data]),
+    %% header, a text
+    _Data = decode_data(Line,<<>>, Cs+byte(A1,A2)+byte(A3,A4)),
     decode(Bin, Lns);
 decode_line($1,<<A1,A2,A3,A4,Line/binary>>, Bin, Lns, Cs) ->
     A12 = byte(A1,A2),
@@ -80,15 +81,17 @@ decode_line($5,<<A1,A2,A3,A4,Line/binary>>, Bin, Lns, Cs) ->
     A12 = byte(A1,A2), %% Record count
     A34 = byte(A3,A4),
     _Data = decode_data(Line,<<>>, Cs+A12+A34),
-    Count = (A12 bsl 8)+A34,
-    io:format("Record count: ~p\n", [Count]),
     decode(Bin, Lns);
-decode_line($7, _, _Bin, Lns, _Cs) ->
-    lists:reverse(Lns);
-decode_line($8, _, _Bin, Lns, _Cs) ->
-    lists:reverse(Lns);
-decode_line($9, _, _Bin, Lns, _Cs) ->
-    lists:reverse(Lns).
+decode_line($7, Line, _Bin, Lns, Cs) ->
+    {start(Line, Cs),lists:reverse(Lns)};
+decode_line($8, Line, _Bin, Lns, Cs) ->
+    {start(Line, Cs),lists:reverse(Lns)};
+decode_line($9, Line, _Bin, Lns, Cs) ->
+    {start(Line, Cs),lists:reverse(Lns)}.
+
+%% the address in the last line, before the checksum
+start(Line, Cs) ->
+    binary:decode_unsigned(decode_data(Line, <<>>, Cs)).
 
 decode_data(<<X1,X2>>, Bin, Cs) ->
     CheckSum = byte(X1,X2),

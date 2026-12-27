@@ -35,6 +35,7 @@
 -define(CPU_TYPE_MC98000,	(10)).
 -define(CPU_TYPE_HPPA,          (11)).
 -define(CPU_TYPE_ARM,	        (12)).
+-define(CPU_TYPE_ARM64,	        (?CPU_TYPE_ARM bor ?CPU_ARCH_ABI64)).
 -define(CPU_TYPE_MC88000,	(13)).
 -define(CPU_TYPE_SPARC,		(14)).
 -define(CPU_TYPE_I860,		(15)).

@@ -5,7 +5,7 @@
 
 -module(obj_ihex).
 
--export([load/1]).
+-export([load/1, load_binary/1]).
 -compile(export_all).
 
 load(File) ->
@@ -16,6 +16,11 @@ load(File) ->
 	Error ->
 	    Error
     end.
+
+%% also with the start address, 0 when there is none
+load_binary(Bin) ->
+    {Start,Lines} = decode(Bin),
+    {ok,Start,merge(Lines)}.
 
 merge(Lines) ->
     case lists:keysort(1, Lines) of

@@ -17,38 +17,19 @@
 -export([read_float64/3]).
 -export([read_record/4]).
 
-%% internal
--export([file_close_/3, noop_/1]).
-
 -include("../include/stdbits.hrl").
 
 open(File) ->
     open(File, [read]).
 
 open(File, Opts) ->
-    Caller = self(),
-    Ref = make_ref(),
-    spawn(fun() ->
-		  case file:open(File, Opts++[binary]) of
-		      {ok,Fd} ->
-			  Msg = {Ref,close},
-			  Handle = resource:notify_when_destroyed(self(),Msg),
-			  Caller ! {Ref,{ok,Fd,Handle}},
-			  %% make sure refences to Handle is destroyed in 
-			  %% this process, and wait for message
-			  erlang:hibernate(?MODULE,file_close_,[Fd,File,Ref]);
-		      Error ->
-			  Caller ! {Ref,Error}
-		  end
-	  end),
-    receive
-	{Ref, {ok,Fd,Handle}} ->
-	    {ok,fd_(Fd,Handle)};
-	{Ref, Error} ->
-	    Error
+    case file:open(File, Opts++[binary]) of
+	{ok,Fd} ->
+	    {ok,fd_(Fd)};
+	E = {error, _Error} -> E
     end.
 
-fd_(Fd,Handle) ->
+fd_(Fd) ->
     fun
 	({read,Offset,Size}) ->
 	    file:pread(Fd, Offset, Size);
@@ -56,14 +37,8 @@ fd_(Fd,Handle) ->
 	    file:pwrite(Fd, Offset, Data);
 	(close) ->
 	    file:close(Fd),
-	    ok;
-	(noop) -> %% dummy to keep the Handle in closure
-	    ?MODULE:noop_(Handle),
 	    ok
     end.
-
-noop_(_Handle) ->  %% make sure handle is kept
-    ok.
 
 read(Handle,Offset,Size) when is_integer(Offset), Offset >= 0,
 			      is_integer(Size), Size >= 0 ->
@@ -90,14 +65,7 @@ offset(Handle,Offset) when is_integer(Offset) ->
 	    close(Handle)
     end.
 
-%% must wait here, we can not reference the Handle!!!!
-file_close_(Fd,File,Ref) ->
-    receive
-	{Ref,close} ->
-	    erlang:display_string("file:"++to_string(File)++" closed\n"),
-	    file:close(Fd)
-    end.
-
+-ifdef(not_used).
 to_string(A) when is_atom(A) -> atom_to_list(A);
 to_string(B) when is_binary(B) -> binary_to_list(B);
 to_string(L) when is_list(L) ->
@@ -123,7 +91,8 @@ to_string_list([H|T]) ->
     to_string_elem(H)++to_string_list(T);
 to_string_list([]) ->
     [].
-    
+
+-endif.    
 %%
 %% simple binary (read-only) interface, use ram option to open
 %% if writable binary is wanted.
@@ -135,8 +104,6 @@ binary(Bin) ->
        ({write,_Offset,_Data}) ->
 	    {error, not_supported};
        (close) ->
-	    ok;
-       (noop) ->
 	    ok
     end.
 

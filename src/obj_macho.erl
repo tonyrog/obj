@@ -7,13 +7,14 @@
 
 -include("../include/obj_macho.hrl").
 
--export([load/1, load/2]).
+-export([load/1, load/2, load_handle/2]).
+-export([symbols/1]).
 -export([load_segments/1]).
 -export([lookup_symbol_value/2]).
 -export([ident/1]).
 
 dec_ident(Handle) ->
-    case gfile:read(Handle,0,4) of
+    case obj_gfile:read(Handle,0,4) of
 	{ok,<<?uint32(?MH_MAGIC,big)>>} ->    {ok,[32,big]};
 	{ok,<<?uint32(?MH_CIGAM,big)>>} ->    {ok,[32,little]};
 	{ok,<<?uint32(?MH_MAGIC_64,big)>>} -> {ok,[64,big]};
@@ -32,6 +33,7 @@ cputype() ->
        ?CPU_TYPE_MC98000 => mc98000,
        ?CPU_TYPE_HPPA => hppa,
        ?CPU_TYPE_ARM => arm,
+       ?CPU_TYPE_ARM64 => arm64,
        ?CPU_TYPE_MC88000 => mc88000,
        ?CPU_TYPE_SPARC => sparc,
        ?CPU_TYPE_I860 => i860,
@@ -74,7 +76,13 @@ cpusubtype(arm) ->
 	     ?CPU_SUBTYPE_ARM_V7 => v7,
 	     ?CPU_SUBTYPE_ARM_V7F => v7f,  %% cortext A9
 	     ?CPU_SUBTYPE_ARM_V7K => v8k   %% Kirkwood40 
-	   }.
+	   };
+cpusubtype(_) ->
+    #{}.
+
+%% the high byte has flags: LIB64 in programs for x86_64
+dec_cpusubtype(CPU, Subtype) ->
+    maps:get(Subtype band 16#ffffff, cpusubtype(CPU), Subtype).
 
 
 filetype() ->
@@ -150,9 +158,9 @@ load_header(Ident,Offset,Handle) ->
 	    <<?MACH_HEADER64(Magic,Cputype,Cpusubtype,Filetype,
 			     Ncmds,Sizeofcmds,Flags,_Res,big)>> = Bin
     end,
-    CPU = maps:get(Cputype,cputype()),
-    SUB = maps:get(Cpusubtype,cpusubtype(CPU)),
-    TYPE = maps:get(Filetype,filetype()),
+    CPU = maps:get(Cputype,cputype(),Cputype),
+    SUB = dec_cpusubtype(CPU,Cpusubtype),
+    TYPE = maps:get(Filetype,filetype(),Filetype),
     #mach_header { ident = Ident,
 		   magic = Magic,
 		   cputype = CPU,
@@ -180,9 +188,9 @@ dec_fat_archs_(0, _, _Bin, Acc) ->
 dec_fat_archs_(I, little, Bin, Acc) ->
     <<?FAT_ARCH(Cputype,Cpusubtype,Offset,Size,Align,little),
       Bin1/binary>> = Bin,
-    CPU = maps:get(Cputype,cputype()),
+    CPU = maps:get(Cputype,cputype(),Cputype),
     F = #fat_arch { cputype = CPU,
-		    cpusubtype = maps:get(Cpusubtype,cpusubtype(CPU)),
+		    cpusubtype = dec_cpusubtype(CPU,Cpusubtype),
 		    offset = Offset,
 		    size = Size,
 		    align = Align },
@@ -190,9 +198,9 @@ dec_fat_archs_(I, little, Bin, Acc) ->
 dec_fat_archs_(I, big, Bin, Acc) ->
     <<?FAT_ARCH(Cputype,Cpusubtype,Offset,Size,Align,big),
       Bin1/binary>> = Bin,
-    CPU = maps:get(Cputype, cputype()),
+    CPU = maps:get(Cputype,cputype(),Cputype),
     F = #fat_arch { cputype = CPU,
-		    cpusubtype = maps:get(Cpusubtype,cpusubtype(CPU)),
+		    cpusubtype = dec_cpusubtype(CPU,Cpusubtype),
 		    offset = Offset,
 		    size = Size,
 		    align = Align },
@@ -279,7 +287,7 @@ load_commands(Handle,I, W, big,
 		?uint32(CmdSize,big),Bin1/binary>>, Acc) ->
     Size = (CmdSize - 8),
     <<CmdData:Size/binary, Bin2/binary>> = Bin1,
-    C = maps:get(Cmd,command()),
+    C = maps:get(Cmd,command(),Cmd),
     Command = decode_command(Handle,C,W,big,CmdData),
     load_commands(Handle,I-1, W, big, Bin2, [Command | Acc]);
 load_commands(Handle,I,W,little, 
@@ -287,7 +295,7 @@ load_commands(Handle,I,W,little,
 		?uint32(CmdSize,little),Bin1/binary>>,Acc) ->
     Size = (CmdSize - 8),
     <<CmdData:Size/binary, Bin2/binary>> = Bin1,
-    C = maps:get(Cmd, command()),
+    C = maps:get(Cmd,command(),Cmd),
     Command = decode_command(Handle,C,W,little,CmdData),
     load_commands(Handle,I-1,W,little,Bin2,[Command | Acc]).
 
@@ -590,40 +598,52 @@ load(File) ->
 load(Cpu,File) ->
     case obj_gfile:open(File, [read,binary]) of
 	{ok,Gf} ->
-	    case load_headers(Gf) of
-		{ok,Hs} ->
-		    if Cpu =:= all ->
-			    load_all_(Gf,Hs);
-		       Cpu =:= undefined ->
-			    [H|_] = Hs,
-			    Gf1 = obj_gfile:offset(Gf,H#mach_header.offset),
-			    {ok,Cs} = load_commands(Gf1, H),
-			    {ok,#macho { handle=Gf,hdr=H,commands=Cs}};
-		       true ->
-			    case lists:keyfind(Cpu,#mach_header.cputype,Hs) of
-				false ->
-				    {error, cpu_not_found};
-				H ->
-				    Gf1 = obj_gfile:offset(Gf,H#mach_header.offset),
-				    {ok,Cs} = load_commands(Gf1, H),
-				    {ok,#macho { handle=Gf,hdr=H,commands=Cs }}
-			    end
-		    end;
+	    %% open as long as it is used, or to the end of the process
+	    case load_handle(Cpu,Gf) of
+		{ok,M} ->
+		    {ok,M};
 		Error ->
+		    obj_gfile:close(Gf),
 		    Error
 	    end;
 	Error ->
 	    Error
     end.
 
+%% Handle is from obj_gfile: a file or a binary
+load_handle(Cpu,Gf) ->
+    case load_headers(Gf) of
+	{ok,Hs} ->
+	    if Cpu =:= all ->
+		    load_all_(Gf,Hs);
+	       Cpu =:= undefined ->
+		    {ok,load_one_(Gf,hd(Hs))};
+	       true ->
+		    case lists:keyfind(Cpu,#mach_header.cputype,Hs) of
+			false ->
+			    {error, cpu_not_found};
+			H ->
+			    {ok,load_one_(Gf,H)}
+		    end
+	    end;
+	Error ->
+	    Error
+    end.
+
+%% offsets in a fat file are from where the part begins
+load_one_(Gf,H) ->
+    Gf1 = obj_gfile:offset(Gf,H#mach_header.offset),
+    {ok,Cs} = load_commands(Gf1, H),
+    #macho { handle=Gf1,hdr=H,commands=Cs}.
+
 load_all_(Gf,Hs) ->
-    {ok,
-     lists:map(
-       fun(H) ->
-	       Gf1 = obj_gfile:offset(Gf,H#mach_header.offset),
-	       {ok,Cmds} = load_commands(Gf1, H),
-	       #macho { handle=Gf,hdr=H,commands=Cmds}
-       end, Hs)}.
+    {ok,[load_one_(Gf,H) || H <- Hs]}.
+
+symbols(M) ->
+    case lists:keyfind(symtab, #symtab_command.cmd, M#macho.commands) of
+	false -> [];
+	#symtab_command{symbols=Symbols} -> Symbols
+    end.
 
 %%
 %% Load all macho code segments

@@ -11,7 +11,8 @@
 	record_to_list(Record, record_info(fields, Record), (R))).
 
 -export([ident/1]).
--export([load/1]).
+-export([load/1, load_binary/1]).
+-export([program_table/1, symbols/1]).
 -export([dump/1]).
 -export([load_segments/1]).
 -export([load_section_by_index/2]).
@@ -243,6 +244,8 @@ e_machine() ->
      {?EM_OPENRISC, openrisc },
      {?EM_ARC_A5, arc_a5 },
      {?EM_XTENSA, xtensa },
+     {?EM_AARCH64, aarch64 },
+     {?EM_RISCV, riscv },
      {?EM_ALPHA, alpha }
      ].
 
@@ -462,6 +465,52 @@ section_table(EHdr, Bin) ->
 	   EHdr#elf_ehdr.e_shnum,
 	   Bin0).
 
+
+%% Elf_Phdr: what is loaded in memory
+program_table(#elf{ehdr=#elf_ehdr{e_phnum=0}}) -> [];
+program_table(#elf{ehdr=EHdr,bin=Bin}) ->
+    Offset = EHdr#elf_ehdr.e_phoff,
+    <<_:Offset/binary, Bin0/binary>> = Bin,
+    binmap(fun(Ent) -> elf_dec_phdr(Ent,EHdr) end,
+	   EHdr#elf_ehdr.e_phentsize,
+	   EHdr#elf_ehdr.e_phnum,
+	   Bin0).
+
+elf_dec_phdr(Bin, EHdr) ->
+    case EHdr#elf_ehdr.e_ident of
+	[32,little|_] ->
+	    <<?ELF32_PHDR(P_type,P_offset,P_vaddr,P_filesz,
+			  P_memsz,P_flags,P_align,little),_/binary>> = Bin;
+	[32,big|_] ->
+	    <<?ELF32_PHDR(P_type,P_offset,P_vaddr,P_filesz,
+			  P_memsz,P_flags,P_align,big),_/binary>> = Bin;
+	[64,little|_] ->
+	    <<?ELF64_PHDR(P_type,P_offset,P_vaddr,P_filesz,
+			  P_memsz,P_flags,P_align,little),_/binary>> = Bin;
+	[64,big|_] ->
+	    <<?ELF64_PHDR(P_type,P_offset,P_vaddr,P_filesz,
+			  P_memsz,P_flags,P_align,big),_/binary>> = Bin
+    end,
+    #elf_phdr { p_type = elf_dec_enum(P_type, [{?PT_LOAD,load}]),
+		p_offset = P_offset,
+		p_vaddr  = P_vaddr,
+		p_paddr  = P_paddr,
+		p_filesz = P_filesz,
+		p_memsz  = P_memsz,
+		p_flags  = elf_dec_flags(P_flags, [{?PF_X,execute},
+						   {?PF_W,write},{?PF_R,read}]),
+		p_align  = P_align }.
+
+%% the symbols in .symtab, or the dynamic ones when it has been stripped
+symbols(#elf{symbols=[]} = Elf) ->
+    case {load_section_by_name(Elf, ".dynsym"),
+	  load_section_by_name(Elf, ".dynstr")} of
+	{{value,{SHdr,Bin}}, {value,{_,StrTab}}} ->
+	    [S#elf_sym { st_name = elfstr(S#elf_sym.st_name, StrTab) } ||
+		S <- symbol_table(Elf#elf.ehdr, SHdr, Bin)];
+	_ -> []
+    end;
+symbols(#elf{symbols=Symbols}) -> Symbols.
 
 symbol_table(EHdr, SHdr, Bin) ->
     ?dbg("symbol_table: ~p\n", [?record_to_list(elf_ehdr, EHdr)]),
@@ -753,8 +802,13 @@ ident(File) ->
     
 load(File) ->
     case file:read_file(File) of
-	{ok, Bin} ->
-	    {ok,EHdr} = elf_ehdr(Bin),
+	{ok, Bin} -> load_binary(Bin);
+	Error -> Error
+    end.
+
+load_binary(Bin) ->
+    case elf_ehdr(Bin) of
+	{ok,EHdr} ->
 	    Elf = 
 		case EHdr#elf_ehdr.e_shnum of
 		    0 ->
